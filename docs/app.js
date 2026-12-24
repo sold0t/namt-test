@@ -15,12 +15,13 @@
   /* ---------- темы оформления ---------- */
   // цвет — фон экрана: для кружка в выборе и для шапки Telegram
   const THEMES = { auto: ["Как в Telegram", ""], light: ["Белая", "#f2f3f7"], dark: ["Тёмная", "#0f1114"],
-    pink: ["Розовая", "#fde8f1"], blue: ["Синяя", "#0b1630"], green: ["Зелёная", "#0e1a14"], purple: ["Фиолетовая", "#16102a"] };
+    pink: ["Розовая", "#fde8f1"], blue: ["Синяя", "#0b1630"], green: ["Зелёная", "#0e1a14"], purple: ["Фиолетовая", "#16102a"], winter: ["Зимняя ❄", "#0a1a33"] };
   let theme = "auto";
   function applyTheme(name) {
     theme = THEMES[name] ? name : "auto";
     const root = document.documentElement;
     if (theme === "auto") root.removeAttribute("data-theme"); else root.setAttribute("data-theme", theme);
+    if (window.Winter) window.Winter[theme === "winter" ? "start" : "stop"]();
     const color = THEMES[theme][1] || "secondary_bg_color";
     try { tg && tg.setHeaderColor && tg.setHeaderColor(color); tg && tg.setBackgroundColor && tg.setBackgroundColor(color); } catch (e) {}
   }
@@ -77,6 +78,7 @@
         getJSON("schedule.json"), getJSON("config.json"), getJSON("replacements.json", { days: [] }), store.get("group"),
       ]);
       applyTheme(await store.get("theme"));
+      autoNext = (await store.get("autonext")) === "1";
       S.sched = sched; S.cfg = cfg; S.repl = repl;
       if (saved) { try { const g = JSON.parse(saved); if (S.sched[g.course] && S.sched[g.course][g.name]) S.group = g; } catch (e) {} }
     } catch (e) {
@@ -87,15 +89,16 @@
       const now = L.nowMsk();
       S.anchor = L.pickAnchor(S.repl, S.cfg, now.date);
       S.sel = defaultDay(now.date);
+      follow();
     }
     render();
     if (!S.error && !S.group) openPicker();
-    setInterval(() => { if (!document.hidden && S.tab !== "changes" && $("#sheet").hidden) render(true); }, 60000);
+    setInterval(() => { if (!document.hidden && S.tab !== "changes" && $("#sheet").hidden) { follow(); render(true); } }, 60000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshRepl(); });
   }
 
   async function refreshRepl() {
-    try { S.repl = await getJSON("replacements.json", S.repl); S.anchor = L.pickAnchor(S.repl, S.cfg, L.nowMsk().date); render(true); } catch (e) {}
+    try { S.repl = await getJSON("replacements.json", S.repl); S.anchor = L.pickAnchor(S.repl, S.cfg, L.nowMsk().date); follow(); render(true); } catch (e) {}
   }
 
   const defaultDay = (today) => (L.weekday(today) === 6 ? L.addDays(today, 1) : today);
@@ -113,6 +116,35 @@
       else if (tg && tg.openLink) { ev.preventDefault(); tg.openLink(a.href); }
     }));
   }
+
+  /* ---------- следующий день после пар ---------- */
+  const AFTER_MIN = 30; // через сколько минут после последней пары переключаться
+  let autoNext = false, picked = false; // picked — человек сам выбрал день, не переключаем
+
+  function dayPlan(date) {
+    const week = L.fillTeachers(S.sched[S.group.course][S.group.name] || {}, S.cfg.default_teachers);
+    const reps = myReps(date);
+    const off = L.holidayName(S.cfg, date) && !reps.length;
+    const label = L.weekLabel(date, S.anchor);
+    const lessons = off ? [] : L.lessonsFor(week[L.DAYS[L.weekday(date)]] || [], label);
+    return L.buildDay(lessons, reps, week);
+  }
+  const dayEnd = (date) => L.dayEnd(dayPlan(date), L.bellsFor(S.cfg, date));
+
+  /** Сегодня, а если пары закончились больше получаса назад (или их нет) — следующий учебный день. */
+  function studyDay() {
+    const now = L.nowMsk();
+    const end = dayEnd(now.date);
+    if (end === null || (end && now.minutes < end + AFTER_MIN)) return now.date;
+    for (let i = 1; i <= 30; i++) {
+      const d = L.addDays(now.date, i);
+      if (dayEnd(d) !== 0) return d;
+    }
+    return now.date;
+  }
+  function follow() { if (autoNext && !picked && S.group && !S.error) S.sel = studyDay(); }
+
+  const autoHtml = () => `<div class="auto"><button role="switch" aria-checked="${autoNext}" data-act="autonext"><span>Следующий день после пар<small>через ${AFTER_MIN} минут после последней пары</small></span><i></i></button></div>`;
 
   /* ---------- экран: расписание ---------- */
   function viewSchedule() {
@@ -191,6 +223,7 @@
       return `${was ? `<div class="was">${was}</div>` : ""}${will}`;
     };
 
+    if (autoNext && !picked && S.sel > now.date) h += `<div class="note">Сегодня пар больше нет — показан ${fmtDay(S.sel)}. <button class="today-btn" data-act="showtoday">Показать сегодня</button></div>`;
     if (noPair.length) h += noPair.map((r) => `<div class="lesson" style="grid-template-columns:1fr"><div><div class="sub">⚠ Замена (пара не указана)</div>${repHtml(r)}</div></div>`).join("");
 
     if (holiday && !off) h += `<div class="note">${esc(holiday)} — праздничный день, но в таблице есть замены. Уточни, будут ли пары.</div>`;
@@ -225,6 +258,7 @@
 
     if (!label) h += `<div class="note">Тип недели (над/под чертой) определить не удалось — показаны обе недели. Он берётся из таблицы замен.</div>`;
     h += `<div class="note"><a data-ext href="${esc(S.cfg.schedule_sheets[S.group.course])}" target="_blank" rel="noopener">Открыть исходную таблицу расписания</a></div>`;
+    h += autoHtml();
     h += themeHtml();
     h += `<div class="feedback">Нашли ошибку или есть идея, как улучшить приложение?<br><a class="btn" data-ext href="https://t.me/sold0t" target="_blank" rel="noopener">✈ Написать @sold0t</a></div>`;
     return h;
@@ -330,7 +364,7 @@
   function shiftDay(dir) {
     let d = L.addDays(S.sel, dir);
     if (L.weekday(d) === 6) d = L.addDays(d, dir);
-    S.sel = d; render();
+    S.sel = d; picked = true; render();
   }
 
   document.addEventListener("click", (ev) => {
@@ -343,11 +377,17 @@
     else if (a === "pgroup") {
       S.group = { course: t.dataset.c, name: t.dataset.n };
       store.set("group", JSON.stringify(S.group));
+      picked = false; follow();
       haptic(); closePicker(); render();
     }
-    else if (a === "day") { S.sel = t.dataset.date; haptic(); render(true); }
-    else if (a === "week") { S.sel = L.addDays(S.sel, Number(t.dataset.d)); haptic(); render(true); }
-    else if (a === "today") { S.sel = defaultDay(L.nowMsk().date); render(true); }
+    else if (a === "day") { picked = true; S.sel = t.dataset.date; haptic(); render(true); }
+    else if (a === "week") { picked = true; S.sel = L.addDays(S.sel, Number(t.dataset.d)); haptic(); render(true); }
+    else if (a === "today") { picked = false; S.sel = defaultDay(L.nowMsk().date); follow(); render(true); }
+    else if (a === "showtoday") { picked = true; S.sel = L.nowMsk().date; haptic(); render(true); }
+    else if (a === "autonext") {
+      autoNext = !autoNext; store.set("autonext", autoNext ? "1" : "0");
+      picked = false; S.sel = defaultDay(L.nowMsk().date); follow(); haptic(); render(true);
+    }
     else if (a === "themes") {
       themeOpen = !themeOpen; haptic(); render(true);
       if (themeOpen) $(".themes").scrollIntoView({ block: "center" });

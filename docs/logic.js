@@ -204,6 +204,26 @@
   /** «404/-» → «404», «204/» → «204», «-» → «». */
   const cleanRoom = (room) => String(room || "").split("/").map((x) => x.trim()).filter((x) => x && !/^[-—–]$/.test(x)).join("/");
 
+  /** Только самостоятельная работа (без пары у другой подгруппы). */
+  const isSelfStudy = (s) => /^\(?\s*(сам\.?\s*раб(ота)?|самостоятельная\s+работа)\.?\s*\)?$/i.test(String(s || "").trim());
+
+  /* ---------- конец учебного дня ---------- */
+  /**
+   * Во сколько (в минутах) кончается последняя пара, на которую нужно идти. 0 — идти не нужно.
+   * day — результат buildDay. Уехавшие, отменённые и самостоятельные пары не считаются.
+   * null — есть замена без номера пары, когда закончится день, неизвестно.
+   */
+  function dayEnd(day, bells) {
+    if (day.noPair.length) return null;
+    let end = 0;
+    for (const c of day.cards) {
+      const real = c.reps.filter((r) => !r.free && !isCancel(r.who_replaces) && !isCancel(r.note));
+      const own = !c.reps.length && !c.gone.length && c.items.some((e) => !isSelfStudy(e.subject));
+      if ((c.moved.length || real.length || own) && bells[c.pair]) end = Math.max(end, toMin(bells[c.pair][1]));
+    }
+    return end;
+  }
+
   /* ---------- звонки ---------- */
   const toMin = (hhmm) => { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; };
   function bellsFor(cfg, dateStr) {
@@ -220,7 +240,7 @@
   }
 
   const api = { DAYS, DAY_SHORT, MONTHS, toUTC, fromUTC, addDays, weekday, mondayOf, nowMsk, weekLabel,
-    pickAnchor, groupNum, lessonsFor, splitSubject, pairNums, repsForGroup, parseMove, isCancel, buildDay, guessLesson, holidayName, cleanRoom, fillTeachers, toMin, bellsFor, pairState };
+    pickAnchor, groupNum, lessonsFor, splitSubject, pairNums, repsForGroup, parseMove, isCancel, buildDay, guessLesson, holidayName, cleanRoom, fillTeachers, dayEnd, toMin, bellsFor, pairState };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.L = api;
 })(typeof window !== "undefined" ? window : globalThis);
